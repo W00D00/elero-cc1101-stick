@@ -3,104 +3,92 @@
 Drop-in replacement for the discontinued **Elero Centero Transmitter Stick**
 (art. 221250001), built from an **ESP32** and a cheap **CC1101** radio module.
 
+**New here? Read the step-by-step guide:** [English](docs/GUIDE.md) ·
+[Magyar](docs/UTMUTATO.md). It covers the shopping list, wiring, flashing,
+teaching the blinds, Home Assistant setup and every command.
+
 The firmware speaks the original stick's USB serial protocol (38400 8N1,
 Easy Check / Easy Send / Easy Info). Existing integrations such as the Home
-Assistant Elero integration, the openHAB `elerotransmitterstick` binding or
-FHEM should work with it **unchanged**: just point them at the new serial port.
+Assistant Elero integration, the openHAB `elerotransmitterstick` binding,
+FHEM, ioBroker or Homebridge work with it **unchanged**: just point them at
+the new serial port.
 
 On the radio side it uses the Elero Proline2 bidirectional protocol (868 MHz
 band, 76.8 kBaud GFSK), so it receives the blinds' status replies, not only
 sends commands.
 
-> Status: **early, untested on hardware.** The protocol core is unit tested,
-> including a check against a real captured Elero packet. See
+> Status: **early, being tested on hardware.** The protocol core is unit
+> tested, and its encryption matches reference vectors of
+> [manuschillerdev/esphome-elero](https://github.com/manuschillerdev/esphome-elero),
+> which is used with real motors. `$PAIR` is experimental. See
 > [What still needs verifying](#what-still-needs-verifying).
 
-## Hardware
+## Features
 
-| Part | Notes |
-|---|---|
-| ESP32-S3 DevKitC (recommended) | Native USB (`/dev/ttyACM0`), no separate USB-UART chip. Plug into the board's "USB" port, not "UART" |
-| or classic ESP32 DevKit | USB-UART bridge. Opening the port may reset the board (DTR), see below |
-| CC1101 module, **868 MHz** | A 433 MHz-tuned module also works, but with much shorter range |
+- Emulates the stick's serial protocol, 15 channels, group channels (up to 4
+  blinds per channel).
+- Four ways to set it up: clone the old stick (`$LEARN`), clone a hand remote,
+  pair as a new transmitter (`$PAIR`), or enter addresses (`$CH`).
+- Listen before talk with back-off retries (10/20/40 ms, last one forced).
+- No answer: resend after 0.5 s, status query after 1 s, answer the host
+  after 1.5 s (the HA integration waits 2 s).
+- Status polling every 2 s while a blind moves; late "moving" echoes after
+  STOP are ignored.
+- Receiver watchdog: every 5 s checks the CC1101 and restarts or
+  reconfigures it if it stopped listening.
+- Settings in flash; text console (`$...`) on the same port, silent unless
+  asked.
 
-### Wiring (RFinChina "TI-CC1101" 2×5 header)
+## Hardware and wiring (short version)
 
-```
- CC1101 header          ESP32-S3    ESP32 (classic)
- VCC   VCC      ->      3V3         3V3        (3.3 V only! never 5 V)
- SI    SCK      ->      MOSI 11 / SCK 12      MOSI 23 / SCK 18
- SO    GDO2     ->      MISO 13 / (n.c.)      MISO 19 / (n.c.)
- CSN   GDO0     ->      CSN  10 / GDO0 9      CSN  5  / GDO0 26
- GND   GND      ->      GND                   GND
-```
+| CC1101 | ESP32-S3 DevKitC-1 (recommended) | Classic ESP32 DevKit |
+|---|---|---|
+| VCC (3.3 V only!) | 3V3 | 3V3 |
+| GND | GND | GND |
+| SCK | 12 | 18 |
+| MOSI (SI) | 11 | 23 |
+| MISO (SO) | 13 | 19 |
+| CSN | 10 | 5 |
+| GDO0 | 9 | 26 |
+| GDO2 | n.c. | n.c. |
 
-Pins can be changed in `platformio.ini` (`-DPIN_...`).
-
-On a classic ESP32 DevKit, opening the serial port toggles DTR/RTS and resets
-the board, so the first command after the integration starts can be lost. The
-native USB port of the ESP32-S3 should not do this, but check it on first use
-(`$INFO` right after opening the port must still answer).
+Use an **868 MHz** CC1101 module; 433 MHz-tuned boards work only over 1-2 m.
+On the ESP32-S3 use the **`USB`** port (native USB, `/dev/ttyACM0`). Pins can
+be changed in `platformio.ini` (`-DPIN_...`). Details and pictures:
+[guide, section 3](docs/GUIDE.md#3-wiring).
 
 ## Build and flash
+
+Ready-made images (including a single `-FULL.bin` to flash at `0x0`) are
+attached to every CI run under **Actions → CI → Artifacts**. Or build:
 
 ```
 pip install platformio
 pio run -e esp32s3 -t upload        # or -e esp32
+pio test -e native                  # host unit tests, no hardware needed
 ```
 
-Unit tests (host, no hardware needed): `pio test -e native`
-
-## Setup: clone the old stick
-
-The new stick can take over the **identity of your old stick**, so the blinds
-accept it without re-learning anything. You need the old stick for this once.
-
-All setup is done with text commands that start with `$`, in any serial
-terminal (38400 baud) or with `tools/stick_cli.py <port> console`.
-
-1. **Check the radio:** `$RADIO` should print `CC1101 OK partnum=00 version=14`
-   (or `version=04`).
-2. **Check the reception:** `$SNIFF ON`. Now move a blind with the old stick
-   (from Home Assistant, or with `tools/stick_cli.py /dev/ttyUSB0 send 1 up`).
-   You should see `# RX ...` lines: the old stick's command (`typ=6A`) and the
-   blind's answer (`typ=CA`/`C9`). Look at `rssi=`: with the sticks 1-2 m
-   apart, about -40...-60 is good. Around -80 or nothing at all means the module
-   is tuned for another band or the frequency is off (see `$FREQ`).
-3. **Learn:** `$LEARN ANY`, then send a command from the old stick on each of
-   its channels (1, 2, 3, ...). Each one prints `# LEARNED channel n`.
-   `$LEARN OFF` when done, `$LIST` to check the table.
-4. Unplug the old stick, point your integration to the new port, and
-   restart it. Done.
-
-You can also enter channels by hand, e.g. from an esphome-elero config:
-
-```
-$ADDR f0d008                          the address this stick sends from
-$CH 4 a831e5                          channel 4 -> blind a831e5
-$CH 5 a1b2c3,d4e5f6 hop=0a            channel 5 -> two blinds (a group)
-$SEND 4 UP                            try it
-```
-
-### Console commands
+## Console commands
 
 | Command | Meaning |
 |---|---|
 | `$HELP` | list commands |
-| `$INFO` | version, address, counter, frequency |
-| `$RADIO` | CC1101 detected? |
+| `$INFO` | version, address, counter, frequency, sniff/learn/poll/pair flags |
+| `$RADIO` | CC1101 detected? watchdog recoveries/resets, busy count |
 | `$LIST` | channel table |
 | `$ADDR <hex6>` | own radio address (normally learned from the old stick) |
 | `$CH <n> <dst>[,<dst>...] [RF=n] [SRC=hex6] [PI1=hh] [PI2=hh] [HOP=hh] [P1=hh] [P2=hh]` | set channel *n* (1-15) |
 | `$DEL <n>` | delete channel |
 | `$LEARN <src-hex6>\|ANY\|OFF` | learn channels from sniffed commands of a stick or remote |
+| `$PAIR <n>\|UP\|DOWN\|OFF` | pair channel *n* with a motor in learn mode (experimental) |
 | `$SNIFF ON\|OFF` | print every received / sent packet |
+| `$POLL ON\|OFF` | status polling while a blind moves (default on) |
 | `$FREQ <f2> <f1> <f0>` | CC1101 FREQ registers (default `21 71 7A`). Some modules need e.g. `21 71 C0` |
 | `$SEND <n> UP\|DOWN\|STOP\|TILT\|INT\|CHECK` | send a command, prints the blind's status |
 | `$FACTORY` | erase all settings |
 
-Settings are kept in flash. The firmware never prints anything on its own unless
-`$SNIFF` or `$LEARN` is on, so the integration only ever sees binary frames.
+`tools/stick_cli.py <port> console` gives a live console; `check`, `info`,
+`send` talk the binary protocol to the old or the new stick.
 
 ## Serial protocol (what the integrations send)
 
@@ -124,20 +112,25 @@ The one difference: the integrations auto-discover the original stick by its
 FTDI USB ID (`0403:6001`, manufacturer "elero"). The ESP32 has a different USB
 ID, so add it by hand: choose "Elero" in *Add integration* and enter the serial
 port (e.g. `/dev/serial/by-id/usb-Espressif_..._ACM0` or `/dev/ttyACM0`).
+Step by step: [guide, section 7](docs/GUIDE.md#7-home-assistant-and-other-systems).
 
 ## What still needs verifying
 
-These were not checked against an original stick yet. `tools/stick_cli.py`
-prints every answer with its timing, so running the same commands against the
-old and the new stick shows any difference:
+These were not checked against an original stick or real motors yet.
+`tools/stick_cli.py` prints every answer with its timing, so running the same
+commands against the old and the new stick shows any difference:
 
 - What the original stick answers when a blind does not reply (now: after
-  1.5 s, with the last known status or `00`; the original HA integration
-  stops waiting after 2 s).
-- Whether the original stick sends one packet per channel or one packet to
-  several blinds when more channels are set in the mask (now: one per channel).
+  1.5 s, with the last known status or `00`).
+- Multi-channel masks: the original stick moved only the highest channel of
+  the mask and sent no answer (tested by the HA integration's author); this
+  firmware sends one packet per channel and answers each.
 - That the radio channel byte the old stick sends equals its stick channel
   number (`$LEARN` assumes so; otherwise use `$CH` with `RF=`).
+- `$PAIR` acceptance by motors, and whether blinds answer button-style (`0x44`)
+  channels with a status.
+- Listen-before-talk threshold of the CC1101 in a real home (`$RADIO` shows
+  `busy=`).
 - The exact frequency of your module (`$FREQ`).
 
 ## Credits
@@ -147,9 +140,14 @@ old and the new stick shows any difference:
 - CC1101 register settings and packet layout as proven by
   [andyboeh/esphome-elero](https://github.com/andyboeh/esphome-elero) and
   [stanleypa/eleropy](https://github.com/stanleypa/eleropy).
+- Reference encryption vectors, and the ideas behind the watchdog, back-off,
+  movement polling, `PKTCTRL1` setting and pairing packets:
+  [manuschillerdev/esphome-elero](https://github.com/manuschillerdev/esphome-elero)
+  (MIT, Copyright (c) 2024 pfriedrich84).
 - Elero "Proline2" radio specification (FCC filing).
 
-All code in this repository is an independent implementation.
+All code in this repository is an independent implementation; the reference
+vectors are data copied with attribution.
 
 ## License
 
