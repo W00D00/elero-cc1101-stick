@@ -50,8 +50,9 @@ static const uint8_t kStMovingUp = 0x0a;
 static const uint8_t kStMovingDown = 0x0b;
 static const uint8_t kStStopped = 0x0d;
 static const uint8_t kStTopTilt = 0x0e;
-static const uint8_t kStBottomTilt = 0x0f;  // also "switched off" for receivers
-static const uint8_t kStOn = 0x10;
+static const uint8_t kStBottomIntermediate = 0x0f;
+static const uint8_t kStSwitchedOff = 0x10;
+static const uint8_t kStSwitchedOn = 0x11;
 
 uint8_t checksum(const uint8_t *data, size_t len);
 

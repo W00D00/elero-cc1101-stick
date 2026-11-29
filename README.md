@@ -20,7 +20,7 @@ sends commands.
 
 | Part | Notes |
 |---|---|
-| ESP32-S3 DevKitC (recommended) | Native USB, so it shows up as `/dev/ttyACM0` and does not reset when the port opens |
+| ESP32-S3 DevKitC (recommended) | Native USB (`/dev/ttyACM0`), no separate USB-UART chip. Plug into the board's "USB" port, not "UART" |
 | or classic ESP32 DevKit | USB-UART bridge. Opening the port may reset the board (DTR), see below |
 | CC1101 module, **868 MHz** | A 433 MHz-tuned module also works, but with much shorter range |
 
@@ -39,7 +39,8 @@ Pins can be changed in `platformio.ini` (`-DPIN_...`).
 
 On a classic ESP32 DevKit, opening the serial port toggles DTR/RTS and resets
 the board, so the first command after the integration starts can be lost. The
-ESP32-S3 with native USB does not have this problem.
+native USB port of the ESP32-S3 should not do this, but check it on first use
+(`$INFO` right after opening the port must still answer).
 
 ## Build and flash
 
@@ -111,6 +112,19 @@ cs = (0x100 - sum of all previous bytes) & 0xFF
 mask: bit (n-1) = channel n; commands 10 stop, 20 up, 24 tilt, 40 down, 44 intermediate
 ```
 
+## Home Assistant
+
+Tested against the protocol code of both
+[home-assistant-elero](https://github.com/W00D00/home-assistant-elero) and
+[home-assistant-elero-async](https://github.com/W00D00/home-assistant-elero-async):
+same frames, checksums, channel bitmap and status codes; both send one channel
+per request and read a fixed 6/7 byte answer, which is what this firmware sends.
+
+The one difference: the integrations auto-discover the original stick by its
+FTDI USB ID (`0403:6001`, manufacturer "elero"). The ESP32 has a different USB
+ID, so add it by hand: choose "Elero" in *Add integration* and enter the serial
+port (e.g. `/dev/serial/by-id/usb-Espressif_..._ACM0` or `/dev/ttyACM0`).
+
 ## What still needs verifying
 
 These were not checked against an original stick yet. `tools/stick_cli.py`
@@ -118,7 +132,8 @@ prints every answer with its timing, so running the same commands against the
 old and the new stick shows any difference:
 
 - What the original stick answers when a blind does not reply (now: after
-  1.8 s, with the last known status or `00`).
+  1.5 s, with the last known status or `00`; the original HA integration
+  stops waiting after 2 s).
 - Whether the original stick sends one packet per channel or one packet to
   several blinds when more channels are set in the mask (now: one per channel).
 - That the radio channel byte the old stick sends equals its stick channel

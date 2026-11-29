@@ -21,8 +21,8 @@ STATUS = {
     0x00: "no information", 0x01: "top", 0x02: "bottom", 0x03: "intermediate",
     0x04: "tilt/ventilation", 0x05: "blocking", 0x06: "overheated", 0x07: "timeout",
     0x08: "start moving up", 0x09: "start moving down", 0x0A: "moving up",
-    0x0B: "moving down", 0x0D: "stopped", 0x0E: "top tilt", 0x0F: "bottom tilt / off",
-    0x10: "on",
+    0x0B: "moving down", 0x0D: "stopped", 0x0E: "top tilt", 0x0F: "bottom intermediate",
+    0x10: "switched off", 0x11: "switched on",
 }
 
 
