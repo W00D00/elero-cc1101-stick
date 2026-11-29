@@ -110,11 +110,13 @@ void test_resend_then_timeout_reply() {
   TEST_ASSERT_EQUAL(1, radio->sent.size());
   em->tick(300);
   TEST_ASSERT_EQUAL(1, radio->sent.size());
-  em->tick(650);
+  em->tick(550);
   TEST_ASSERT_EQUAL(2, radio->sent.size());
-  em->tick(1250);
+  em->tick(1050);
   TEST_ASSERT_EQUAL(3, radio->sent.size());
-  em->tick(1900);
+  em->tick(1400);
+  TEST_ASSERT_EQUAL(0, host->frames.size());
+  em->tick(1550);
   TEST_ASSERT_EQUAL(1, host->frames.size());
   TEST_ASSERT_EQUAL_HEX8(stick::kEasyAck, host->frames[0][2]);
   TEST_ASSERT_EQUAL_HEX8(stick::kStNoInfo, host->frames[0][5]);

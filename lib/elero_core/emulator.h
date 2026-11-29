@@ -65,8 +65,10 @@ class Store {
 class Emulator {
  public:
   // Timing (ms)
-  static const uint32_t kResendAfterMs = 600;
-  static const uint32_t kGiveUpAfterMs = 1800;
+  // The original W00D00/home-assistant-elero integration reads with a 2 s
+  // serial timeout, so the final answer must arrive well before that.
+  static const uint32_t kResendAfterMs = 500;
+  static const uint32_t kGiveUpAfterMs = 1500;
   static const uint8_t kAirRepeats = 2;
 
   Emulator(Radio *radio, Host *host, Store *store) : radio_(radio), host_(host), store_(store) {}
