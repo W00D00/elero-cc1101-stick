@@ -12,7 +12,9 @@
 //   [10..12] backward address
 //   [13..15] forward address
 //   [16]     destination count
-//   [17..]   destinations (3 bytes each when pck_inf1 > 0x60, else 1 byte)
+//   [17..]   destinations: 3-byte blind addresses for targeted packets
+//            (0x69/0x6a commands, 0xc9/0xca status), 1-byte channel
+//            selectors for remote button / pairing packets (0x44/0x45/0x70)
 //   then     payload: 2 plain bytes + 8 encrypted bytes
 //   (RX only) RSSI, LQI|CRC_OK appended by the CC1101
 #pragma once
@@ -33,10 +35,40 @@ static const uint8_t kCmdUp = 0x20;
 static const uint8_t kCmdTilt = 0x24;         // "ventilation" position
 static const uint8_t kCmdDown = 0x40;
 static const uint8_t kCmdIntermediate = 0x44;
+static const uint8_t kCmdProgram = 0x80;      // "P" button (pairing), in 0x70 packets
 
-static const uint8_t kPckInfCommand = 0x6a;
-static const uint8_t kPckInfStatusA = 0xca;
+static const uint8_t kPckInfCommand = 0x6a;     // targeted command (what the stick sends)
+static const uint8_t kPckInfCommandAlt = 0x69;
+static const uint8_t kPckInfStatusA = 0xca;     // blind status reply
 static const uint8_t kPckInfStatusB = 0xc9;
+static const uint8_t kPckInfButton = 0x44;      // hand remote button, 1-byte channel selector
+static const uint8_t kPckInfButtonGroup = 0x45;
+static const uint8_t kPckInfProgram = 0x70;     // pairing ("P") packet, 1-byte selector
+
+// Packet types with 3-byte destination addresses. The 1-byte selector types
+// are listed explicitly; unknown types fall back to the old "> 0x60" rule.
+inline bool uses_long_address(uint8_t pck_inf1) {
+  switch (pck_inf1) {
+    case kPckInfCommand:
+    case kPckInfCommandAlt:
+    case kPckInfStatusA:
+    case kPckInfStatusB:
+      return true;
+    case kPckInfButton:
+    case kPckInfButtonGroup:
+    case kPckInfProgram:
+      return false;
+    default:
+      return pck_inf1 > 0x60;
+  }
+}
+
+// Packets a remote or stick sends to blinds (as opposed to status replies).
+inline bool is_command_type(uint8_t pck_inf1) {
+  return pck_inf1 == kPckInfCommand || pck_inf1 == kPckInfCommandAlt ||
+         pck_inf1 == kPckInfButton || pck_inf1 == kPckInfButtonGroup ||
+         pck_inf1 == kPckInfProgram;
+}
 
 struct Packet {
   uint8_t counter = 0;
@@ -77,5 +109,10 @@ inline bool is_status(const Packet &p) {
 }
 inline uint8_t status_of(const Packet &p) { return p.payload[6]; }
 inline uint8_t command_of(const Packet &p) { return p.payload[2]; }
+
+// Blind states that mean "still moving" (the blind will report again).
+inline bool is_moving_state(uint8_t st) {
+  return st == 0x08 || st == 0x09 || st == 0x0a || st == 0x0b;
+}
 
 }  // namespace elero

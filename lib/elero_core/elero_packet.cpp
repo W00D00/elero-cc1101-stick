@@ -22,7 +22,7 @@ uint32_t get24(const uint8_t *p) {
 
 size_t build_command(const Packet &pkt, uint8_t command, uint8_t *out, size_t out_size) {
   if (pkt.num_dst == 0 || pkt.num_dst > kMaxDestinations) return 0;
-  const bool long_addr = pkt.pck_inf1 > 0x60;
+  const bool long_addr = uses_long_address(pkt.pck_inf1);
   const size_t dst_len = long_addr ? (size_t)pkt.num_dst * 3 : pkt.num_dst;
   const size_t total = 17 + dst_len + 10;  // incl. length byte
   if (total - 1 > kMaxPacketLen || total > out_size) return 0;
@@ -77,7 +77,7 @@ bool parse(const uint8_t *buf, size_t buf_len, Packet *pkt) {
   pkt->bwd = get24(&buf[10]);
   pkt->fwd = get24(&buf[13]);
   pkt->num_dst = buf[16];
-  const bool long_addr = pkt->pck_inf1 > 0x60;
+  const bool long_addr = uses_long_address(pkt->pck_inf1);
   const size_t dst_len = long_addr ? (size_t)pkt->num_dst * 3 : pkt->num_dst;
   if (pkt->num_dst > kMaxDestinations) return false;
   if (17 + dst_len + 10 > (size_t)len + 1) return false;

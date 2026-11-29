@@ -8,10 +8,15 @@ Use it to compare the old stick with the new one, byte for byte:
     python3 stick_cli.py /dev/ttyUSB0 send 1 up
     python3 stick_cli.py /dev/ttyACM0 console      # '$' commands (emulator only)
 
+In console mode everything the stick prints is shown as it arrives, so
+$SNIFF, $LEARN and $PAIR messages appear live. Commands can be typed with or
+without the leading '$'.
+
 Requires: pip install pyserial
 """
 import argparse
 import sys
+import threading
 import time
 
 import serial  # type: ignore
@@ -93,15 +98,29 @@ def main():
         time.sleep(0.2)
         port.reset_input_buffer()
         if a.action == "console":
-            print("Type '$' commands (e.g. $HELP), Ctrl-D to quit.")
-            for line in sys.stdin:
-                port.write(line.strip().encode() + b"\n")
-                end = time.monotonic() + 1.0
-                while time.monotonic() < end:
+            print("Type '$' commands (e.g. $HELP), Ctrl-D or Ctrl-C to quit.")
+            stop = threading.Event()
+
+            def reader():
+                while not stop.is_set():
                     data = port.read(256)
                     if data:
                         sys.stdout.write(data.decode(errors="replace"))
-                        end = time.monotonic() + 0.3
+                        sys.stdout.flush()
+
+            threading.Thread(target=reader, daemon=True).start()
+            try:
+                for line in sys.stdin:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if not line.startswith("$"):
+                        line = "$" + line
+                    port.write(line.encode() + b"\n")
+                time.sleep(1.0)  # let the last answer arrive
+            except KeyboardInterrupt:
+                pass
+            stop.set()
             return
         if a.action == "check":
             out = frame(0x4A)
