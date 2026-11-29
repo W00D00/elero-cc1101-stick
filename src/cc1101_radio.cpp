@@ -17,7 +17,7 @@ const uint8_t SRES = 0x30, SCAL = 0x33, SRX = 0x34, STX = 0x35, SIDLE = 0x36, SF
 // Status registers (read with burst bit)
 const uint8_t PARTNUM = 0x30, VERSION = 0x31, MARCSTATE = 0x35, TXBYTES = 0x3A, RXBYTES = 0x3B;
 const uint8_t READ = 0x80, BURST = 0x40;
-const uint8_t MARC_IDLE = 0x01, MARC_RX = 0x0D;
+const uint8_t MARC_IDLE = 0x01, MARC_RX = 0x0D, MARC_TX = 0x13;
 
 const SPISettings kSpi(2000000, MSBFIRST, SPI_MODE0);
 
@@ -106,6 +106,7 @@ bool Cc1101Radio::begin() {
   if (ver == 0x00 || ver == 0xFF) return false;
 
   configure();
+  last_check_ms_ = millis();
   attachInterrupt(digitalPinToInterrupt(gdo0_), on_gdo0, FALLING);
   enter_rx();
   return true;
@@ -120,7 +121,11 @@ void Cc1101Radio::configure() {
   write_reg(SYNC1, 0xD3);
   write_reg(SYNC0, 0x91);
   write_reg(PKTLEN, 0x3C);
-  write_reg(PKTCTRL1, 0x8C);  // PQT=4, CRC autoflush, append RSSI/LQI
+  // PQT=4, append RSSI/LQI, CRC autoflush OFF: with autoflush the chip can
+  // drop a bad packet while we are reading it and splice the next one onto
+  // the length byte we already read (seen by manuschillerdev/esphome-elero).
+  // Bad-CRC packets are now read and dropped in software (crc_ok flag).
+  write_reg(PKTCTRL1, 0x84);
   write_reg(PKTCTRL0, 0x45);  // whitening, CRC, variable length
   write_reg(ADDR, 0x00);
   write_reg(CHANNR, 0x00);
@@ -176,20 +181,36 @@ void Cc1101Radio::enter_rx() {
   packet_flag_ = false;
 }
 
-bool Cc1101Radio::send(const uint8_t *buf, size_t len, uint8_t repeats) {
+bool Cc1101Radio::send(const uint8_t *buf, size_t len, uint8_t repeats, uint32_t gap_ms,
+                       bool force) {
   if (len == 0 || len > 61) return false;
   bool ok = true;
-  for (uint8_t r = 0; r < repeats; r++) {
-    if (r) delay(50);
+  for (uint8_t r = 0; r < repeats && ok; r++) {
+    if (r) delay(gap_ms);
+    // Listen before talk: STX given in RX obeys MCSM1 CCA mode 3, so the chip
+    // only goes to TX when the channel is clear and it is not receiving a
+    // packet. If it does not start transmitting we report "busy" and the
+    // caller retries later. `force` strobes STX from IDLE, which skips CCA
+    // (the last retry uses it, so a noisy band can never block us).
     strobe(SIDLE);
     wait_state(MARC_IDLE, 10);
     strobe(SFTX);
     write_burst(FIFO, buf, (uint8_t)len);
+    if (!force) {
+      strobe(SRX);
+      wait_state(MARC_RX, 5);
+      delayMicroseconds(800);  // RSSI needs a few hundred us to settle for CCA
+    }
     strobe(STX);
+    if (!wait_state(MARC_TX, 3)) {
+      busy_count_++;
+      ok = false;
+      break;
+    }
     // ~6 ms on air at 76.8 kBaud incl. 12 byte preamble; MCSM1 returns to RX.
     uint32_t t0 = millis();
     while ((read_status(TXBYTES) & 0x7F) != 0 && millis() - t0 < 50) delayMicroseconds(200);
-    ok &= wait_state(MARC_RX, 50);
+    ok = wait_state(MARC_RX, 50);
   }
   enter_rx();  // also clears the GDO0 flag raised by our own transmission
   return ok;
@@ -209,4 +230,23 @@ bool Cc1101Radio::poll_received(uint8_t *buf, size_t *len) {
   // Anything left (overflow, partial) is discarded so the next packet starts clean.
   if ((rx & 0x80) || (read_status(RXBYTES) & 0x7F)) enter_rx();
   return got;
+}
+
+void Cc1101Radio::service(uint32_t now_ms) {
+  if (now_ms - last_check_ms_ < elero::RadioWatchdog::kIntervalMs) return;
+  last_check_ms_ = now_ms;
+  switch (watchdog_.check(read_status(MARCSTATE))) {
+    case elero::RadioWatchdog::Action::None:
+      break;
+    case elero::RadioWatchdog::Action::RestartRx:
+    case elero::RadioWatchdog::Action::FlushRx:
+      enter_rx();  // SIDLE, flush both FIFOs, SRX
+      break;
+    case elero::RadioWatchdog::Action::Reinit:
+      strobe(SRES);
+      delay(1);
+      configure();
+      enter_rx();
+      break;
+  }
 }

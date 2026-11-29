@@ -34,6 +34,8 @@ bool radio_ok = false;
 void setup() {
   Serial.begin(38400);  // ignored by native USB CDC, used by USB-UART bridges
   radio_ok = radio.begin();
+  // Own address for $PAIR if none was set: low 3 bytes of the chip's MAC.
+  emulator.set_default_address((uint32_t)(ESP.getEfuseMac() >> 24) & 0xFFFFFF);
   emulator.begin();
   // Stay silent on the port: the host integration expects binary frames only.
   // Use "$INFO" in a terminal to check the radio.
@@ -50,8 +52,11 @@ void loop() {
         break;
       case stick::Event::TextLine:
         if (!strcmp(parser.text(), "RADIO")) {
-          Serial.printf("# CC1101 %s partnum=%02X version=%02X\n", radio_ok ? "OK" : "NOT FOUND",
-                        radio.part_number(), radio.version());
+          Serial.printf(
+              "# CC1101 %s partnum=%02X version=%02X recoveries=%lu resets=%lu busy=%lu\n",
+              radio_ok ? "OK" : "NOT FOUND", radio.part_number(), radio.version(),
+              (unsigned long)radio.recoveries(), (unsigned long)radio.resets(),
+              (unsigned long)radio.busy_count());
         } else {
           emulator.on_text(parser.text(), now);
         }
@@ -68,5 +73,6 @@ void loop() {
     if (elero::parse(buf, len, &pkt)) emulator.on_packet(pkt, now);
   }
 
+  if (radio_ok) radio.service(now);
   emulator.tick(now);
 }

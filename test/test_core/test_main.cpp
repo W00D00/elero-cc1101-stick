@@ -4,6 +4,7 @@
 
 #include "elero_crypto.h"
 #include "elero_packet.h"
+#include "radio_watchdog.h"
 #include "stick_protocol.h"
 
 void setUp() {}
@@ -154,9 +155,95 @@ void test_stick_parser_drops_stale_partial_frame() {
   TEST_ASSERT_EQUAL_HEX8(stick::kEasyCheck, ps.frame().cmd);
 }
 
+
+// Known-answer vectors from manuschillerdev/esphome-elero
+// (tests/unit/test_encryption_vectors.cpp, MIT License, Copyright (c) 2024
+// pfriedrich84). They come from a different implementation that is used with
+// real motors, so matching them shows our encryption is byte-identical.
+struct RefVector {
+  uint8_t counter;
+  uint8_t plain[8];
+  uint8_t cipher[8];
+};
+static const RefVector kRefVectors[] = {
+    {1, {0x8F, 0x71, 0x20, 0, 0, 0, 0, 0}, {0x54, 0xF4, 0xEE, 0xBC, 0x6C, 0xDE, 0xA4, 0x02}},
+    {42, {0x88, 0x8A, 0x40, 0, 0, 0, 0, 0}, {0x57, 0xE7, 0x5D, 0x2D, 0x6B, 0x4B, 0xA0, 0xE0}},
+    {255, {0xE1, 0x8F, 0x10, 0, 0, 0, 0, 0}, {0x46, 0xEA, 0xDA, 0x25, 0xC5, 0x4A, 0x41, 0xE6}},
+    {100, {0x08, 0x24, 0, 0, 0, 0, 0x01, 0}, {0x67, 0x68, 0xAD, 0xA3, 0x5B, 0x58, 0x1A, 0x9F}},
+    {1, {0x8F, 0x71, 0x24, 0, 0, 0, 0, 0}, {0x54, 0xF4, 0xE2, 0xBC, 0x6C, 0xDE, 0xA4, 0xB2}},
+};
+
+void test_reference_encryption_vectors() {
+  for (const RefVector &v : kRefVectors) {
+    const uint16_t code = elero::counter_code(v.counter);
+    TEST_ASSERT_EQUAL_HEX8(v.plain[0], code >> 8);
+    TEST_ASSERT_EQUAL_HEX8(v.plain[1], code & 0xff);
+    uint8_t m[8];
+    memcpy(m, v.plain, 8);
+    elero::payload_encode(m);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(v.cipher, m, 8);
+    memcpy(m, v.cipher, 8);
+    elero::payload_decode(m);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(&v.plain[2], &m[2], 5);  // command .. state
+  }
+}
+
+void test_address_width_by_packet_type() {
+  TEST_ASSERT_TRUE(elero::uses_long_address(0x6a));
+  TEST_ASSERT_TRUE(elero::uses_long_address(0x69));
+  TEST_ASSERT_TRUE(elero::uses_long_address(0xca));
+  TEST_ASSERT_TRUE(elero::uses_long_address(0xc9));
+  TEST_ASSERT_FALSE(elero::uses_long_address(0x44));
+  TEST_ASSERT_FALSE(elero::uses_long_address(0x45));
+  TEST_ASSERT_FALSE(elero::uses_long_address(0x70));  // pairing: 1-byte selector despite > 0x60
+}
+
+void test_build_pairing_packet() {
+  elero::Packet p;
+  p.counter = 7;
+  p.pck_inf1 = elero::kPckInfProgram;
+  p.pck_inf2 = 0x10;
+  p.hop = 0x00;
+  p.channel = 3;
+  p.src = 0x123456;
+  p.num_dst = 1;
+  p.dst[0] = 3;
+  p.payload_plain[1] = 0x03;
+  uint8_t buf[64];
+  size_t n = elero::build_command(p, elero::kCmdProgram, buf, sizeof(buf));
+  TEST_ASSERT_EQUAL(28, n);           // same size as a remote's button packet
+  TEST_ASSERT_EQUAL_HEX8(0x1B, buf[0]);
+  TEST_ASSERT_EQUAL_HEX8(0x03, buf[17]);  // 1-byte channel selector
+  TEST_ASSERT_EQUAL_HEX8(0x00, buf[18]);
+  TEST_ASSERT_EQUAL_HEX8(0x03, buf[19]);
+  elero::Packet q;
+  TEST_ASSERT_TRUE(elero::parse(buf, n, &q));
+  TEST_ASSERT_EQUAL_HEX32(3, q.dst[0]);
+  TEST_ASSERT_EQUAL_HEX8(elero::kCmdProgram, elero::command_of(q));
+}
+
+void test_radio_watchdog() {
+  using A = elero::RadioWatchdog::Action;
+  elero::RadioWatchdog w;
+  TEST_ASSERT_TRUE(w.check(0x0D) == A::None);       // RX
+  TEST_ASSERT_TRUE(w.check(0x13) == A::None);       // TX in progress
+  TEST_ASSERT_TRUE(w.check(0x11) == A::FlushRx);    // RX FIFO overflow
+  TEST_ASSERT_TRUE(w.check(0x0D) == A::None);       // recovered
+  TEST_ASSERT_TRUE(w.check(0x01) == A::RestartRx);  // IDLE
+  TEST_ASSERT_TRUE(w.check(0x01) == A::RestartRx);
+  TEST_ASSERT_TRUE(w.check(0x01) == A::Reinit);     // 3rd failure in a row
+  TEST_ASSERT_TRUE(w.check(0x00) == A::Reinit);     // SLEEP: unexpected
+  TEST_ASSERT_EQUAL(5, w.recoveries());
+  TEST_ASSERT_EQUAL(2, w.resets());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_counter_code);
+  RUN_TEST(test_reference_encryption_vectors);
+  RUN_TEST(test_address_width_by_packet_type);
+  RUN_TEST(test_build_pairing_packet);
+  RUN_TEST(test_radio_watchdog);
   RUN_TEST(test_decode_captured_remote_packet);
   RUN_TEST(test_encode_decode_roundtrip_all_counters);
   RUN_TEST(test_reencode_matches_capture);

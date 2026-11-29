@@ -25,7 +25,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [esp32s3, esp32]
+        include:
+          - env: esp32s3
+            chip: esp32s3
+            boot_offset: "0x0"
+          - env: esp32
+            chip: esp32
+            boot_offset: "0x1000"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,14 +41,24 @@ jobs:
         with:
           path: ~/.platformio
           key: pio-${{ matrix.env }}-${{ hashFiles('platformio.ini') }}
-      - run: pip install platformio
+      - run: pip install platformio esptool
       - run: pio run -e ${{ matrix.env }}
       - name: Collect firmware
         run: |
           mkdir -p out
-          cp .pio/build/${{ matrix.env }}/firmware.bin out/elero-cc1101-stick-${{ matrix.env }}.bin
-          cp .pio/build/${{ matrix.env }}/bootloader.bin out/bootloader-${{ matrix.env }}.bin
-          cp .pio/build/${{ matrix.env }}/partitions.bin out/partitions-${{ matrix.env }}.bin
+          B=.pio/build/${{ matrix.env }}
+          cp $B/firmware.bin out/elero-cc1101-stick-${{ matrix.env }}.bin
+          cp $B/bootloader.bin out/bootloader-${{ matrix.env }}.bin
+          cp $B/partitions.bin out/partitions-${{ matrix.env }}.bin
+          BOOT_APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -n 1)
+          cp "$BOOT_APP0" out/boot_app0.bin
+          # One file to flash at offset 0x0 (e.g. with a web flasher).
+          python -m esptool --chip ${{ matrix.chip }} merge_bin \
+            -o out/elero-cc1101-stick-${{ matrix.env }}-FULL.bin \
+            ${{ matrix.boot_offset }} $B/bootloader.bin \
+            0x8000 $B/partitions.bin \
+            0xe000 out/boot_app0.bin \
+            0x10000 $B/firmware.bin
       - uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.env }}
